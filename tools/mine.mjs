@@ -3,7 +3,7 @@ import { createRequire } from 'module';
 import fs from 'fs';
 import { Chess } from 'chessops/chess';
 import { makeFen } from 'chessops/fen';
-import { parseUci, makeUci, makeSquare } from 'chessops/util';
+import { parseUci } from 'chessops/util';
 import { attacks } from 'chessops/attacks';
 const require = createRequire(import.meta.url);
 const { createSF, score } = require('./sf.cjs');
@@ -11,7 +11,6 @@ const N = +process.argv[2] || 20, OUT = process.argv[3] || '/tmp/puzzles.json';
 const VAL = { pawn: 100, knight: 300, bishop: 300, rook: 500, queen: 900, king: 0 };
 
 const norm = (pos, u) => { const m = parseUci(u); const pc = pos.board.get(m.from); if (pc?.role === 'king' && Math.abs((m.from & 7) - (m.to & 7)) === 2) m.to = (m.to & 7) > (m.from & 7) ? (m.from & 56) | 7 : m.from & 56; return m; };
-const std = (pos, m) => { const pc = pos.board.get(m.from); let to = m.to; if (pc?.role === 'king' && pos.board.get(m.to)?.color === pc.color) to = (m.to & 7) > (m.from & 7) ? (m.from & 56) | 6 : (m.from & 56) | 2; return makeUci({ from: m.from, to, promotion: m.promotion }); };
 const fenOf = p => makeFen(p.toSetup());
 const mat = (p, c) => { let s = 0; for (const [sq, pc] of p.board) if (pc.color === c) s += VAL[pc.role]; return s; };
 const sc = r => score(r);

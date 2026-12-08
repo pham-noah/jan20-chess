@@ -7,9 +7,9 @@ import { createRequire } from 'module';
 import fs from 'fs';
 import { Chess } from 'chessops/chess';
 import { makeFen, parseFen } from 'chessops/fen';
-import { parsePgn, startingPosition } from 'chessops/pgn';
-import { parseSan, makeSan } from 'chessops/san';
-import { makeUci, parseUci } from 'chessops/util';
+import { makeSan } from 'chessops/san';
+import { parseUci } from 'chessops/util';
+import { packNodes } from './chessutil.mjs';
 const require = createRequire(import.meta.url);
 const { createSF, score } = require('./sf.cjs');
 
@@ -18,27 +18,9 @@ const DEPTH = +depthArg || 12;
 const THRESH = +thrArg || 100;
 const MAXPER = +maxArg || 3;
 const OUT = outArg || null;
-const key = p => makeFen(p.toSetup()).split(' ').slice(0, 4).join(' ');
-const std = (pos, m) => {
-  const pc = pos.board.get(m.from); let to = m.to;
-  if (pc?.role === 'king' && pos.board.get(m.to)?.color === pc.color) to = m.to > m.from ? m.from + 2 : m.from - 2;
-  return makeUci({ from: m.from, to, promotion: m.promotion });
-};
 
 // collect positions where the opponent is to move, with the replies our pack already has
-const nodes = new Map();
-const walk = (n, p, path) => {
-  for (const c of n.children) {
-    const m = parseSan(p, c.data.san);
-    if (!m) continue;
-    const k = key(p);
-    if (!nodes.has(k)) nodes.set(k, { fen: makeFen(p.toSetup()), path: [...path], turn: p.turn, moves: new Set() });
-    nodes.get(k).moves.add(std(p, m));
-    const q = p.clone(); q.play(m);
-    walk(c, q, [...path, makeSan(p, m)]);
-  }
-};
-for (const g of parsePgn(fs.readFileSync(file, 'utf8'))) walk(g.moves, startingPosition(g.headers).unwrap(), []);
+const nodes = packNodes(fs.readFileSync(file, 'utf8'));
 
 const sf = createSF(); await sf.init();
 const traps = [];
@@ -48,7 +30,7 @@ for (const [k, n] of nodes) {
   if (n.path.length > 20) continue;
   checked++;
   const pos = Chess.fromSetup(parseFen(n.fen).unwrap()).unwrap();
-  const have = new Set([...n.moves].map(u => std(pos, parseUci(u))));
+  const have = new Set(n.moves);                      // packNodes already normalised castling
   const r = await sf.search(n.fen, { depth: DEPTH, multipv: 6 });
   const best = score(r.pvs[0]);
   const seenDelta = [];
