@@ -1909,6 +1909,31 @@ function rayPieces(at: Chess, from: number, role: string) {
   }
   return out;
 }
+/** Every enemy piece the piece that just landed now attacks, most valuable first. */
+function forkTargets(q: Chess, at: number, enemy: Color): number[] {
+  const hits: number[] = [];
+  const landed = q.board.get(at);
+  if (!landed) return hits;
+  for (const s of attacks(landed, at, q.board.occupied) as any) {
+    const t = q.board.get(s);
+    if (t && t.color === enemy && t.role !== 'king') hits.push(s);
+  }
+  return hits.sort((a, b) => (ROLE_VALUE[q.board.get(b)!.role] ?? 0) - (ROLE_VALUE[q.board.get(a)!.role] ?? 0));
+}
+/** The pin and the skewer this position offers, as arrow shapes: the most specific things a move can do. */
+function pinAndSkewer(q: Chess, moverColor: Color, enemy: Color, A: (f: number, t: number, b: string) => any) {
+  let pin: any[] | undefined, skewer: any[] | undefined;
+  const sliders = [...q.board.pieces(moverColor, 'bishop'), ...q.board.pieces(moverColor, 'rook'), ...q.board.pieces(moverColor, 'queen')];
+  for (const from of sliders) {
+    const pc = q.board.get(from); if (!pc) continue;
+    for (const [near, far] of rayPieces(q, from, pc.role)) {
+      if (near.piece.color !== enemy || far.piece.color !== enemy) continue;
+      if (far.piece.role === 'king' && near.piece.role !== 'king' && !pin) pin = [A(from, far.sq, 'hint')];
+      if (['queen', 'rook'].includes(far.piece.role) && (ROLE_VALUE[near.piece.role] ?? 0) < (ROLE_VALUE[far.piece.role] ?? 0) && !skewer) skewer = [A(from, near.sq, 'hint')];
+    }
+  }
+  return { pin, skewer };
+}
 /** What the move actually did — drawn as the motif its category names, not as a generic "attacks".
  *  Mate shows no arrows (the king carries the badge), a pin points at the king, a fork fans out to
  *  both victims, and when nothing specific applies the solution arrow stands alone. */
@@ -1926,27 +1951,11 @@ function motifShapes(at: Chess = pos, u: string | undefined = last, themes: stri
   const A = (from: number, to: number, brush: string) => ({ orig: makeSquare(from), dest: makeSquare(to), brush });
   if (q.isCheckmate()) return [];                                  // the # badge says it
 
-  // fork: the piece that landed now hits two of them
-  const hits: number[] = [];
-  const landed = q.board.get(m.to);
-  if (landed) for (const s of attacks(landed, m.to, q.board.occupied) as any) {
-    const t = q.board.get(s);
-    if (t && t.color === enemy && t.role !== 'king') hits.push(s);
-  }
-  hits.sort((a, b) => (ROLE_VALUE[q.board.get(b)!.role] ?? 0) - (ROLE_VALUE[q.board.get(a)!.role] ?? 0));
-  const wantsFork = themes.includes('fork') || themes.includes('hangingPiece') || hits.length >= 2;
+  const hits = forkTargets(q, m.to, enemy);                        // a fork: the landed piece hits two of them
 
   // a pin or a skewer is the most specific thing a move can do, so it wins: one line, drawn to the
   // piece that is stuck (the king for a pin, the piece in front for a skewer)
-  let pinArrow: any[] | undefined, skewerArrow: any[] | undefined;
-  for (const from of [...q.board.pieces(moverColor, 'bishop'), ...q.board.pieces(moverColor, 'rook'), ...q.board.pieces(moverColor, 'queen')]) {
-    const pc = q.board.get(from); if (!pc) continue;
-    for (const [near, far] of rayPieces(q, from, pc.role)) {
-      if (near.piece.color !== enemy || far.piece.color !== enemy) continue;
-      if (far.piece.role === 'king' && near.piece.role !== 'king' && !pinArrow) pinArrow = [A(from, far.sq, 'hint')];
-      if (['queen', 'rook'].includes(far.piece.role) && (ROLE_VALUE[near.piece.role] ?? 0) < (ROLE_VALUE[far.piece.role] ?? 0) && !skewerArrow) skewerArrow = [A(from, near.sq, 'hint')];
-    }
-  }
+  const { pin: pinArrow, skewer: skewerArrow } = pinAndSkewer(q, moverColor, enemy, A);
   const wantsPin = themes.includes('pin'), wantsSkewer = themes.includes('skewer');
   if (wantsPin && pinArrow) return pinArrow;
   if (wantsSkewer && skewerArrow) return skewerArrow;
@@ -2765,17 +2774,32 @@ $('#sanform').addEventListener('submit', e => {
   if (!m) { buzz(); return toast(`“${inp.value.trim()}” is not a legal move here.`, { kind: 'bad' }); }
   inp.value = ''; commit(m);
 });
-async function init() {
-  console.log('Jan20 build', __BUILD__);
+/** The installed web app gets a service worker; nothing else should have one. */
+function initPwa() {
+  if (!('serviceWorker' in navigator)) return;
   // A service worker belongs to the installed web app only. Inside the Tauri webview it would cache the
   // whole frontend and keep serving an old build while the exe underneath is current.
-  if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
-    // A first install reloads too if the listener is unconditional, which throws away the welcome tour.
-    if (navigator.serviceWorker.controller) navigator.serviceWorker.addEventListener('controllerchange', () => location.reload());
-    navigator.serviceWorker.register(new URL('sw.js', document.baseURI)).catch(() => {});
-  } else if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.getRegistrations().then(rs => rs.forEach(r => r.unregister())).catch(() => {});
+  if (!location.protocol.startsWith('http')) { navigator.serviceWorker.getRegistrations().then(rs => rs.forEach(r => r.unregister())).catch(() => {}); return; }
+  // A first install reloads too if the listener is unconditional, which throws away the welcome tour.
+  if (navigator.serviceWorker.controller) navigator.serviceWorker.addEventListener('controllerchange', () => location.reload());
+  navigator.serviceWorker.register(new URL('sw.js', document.baseURI)).catch(() => {});
+}
+/** The live desktop file is the source of truth: take what it has over what storage remembers. */
+async function adoptFile(fs: Awaited<ReturnType<typeof initFile>>) {
+  const onDisk = await readFile();
+  if (onDisk?.reps?.length) {
+    reps = onDisk.reps; reps.forEach((r: Rep) => { r.notes ??= {}; r.cards ??= {}; });
+    if (onDisk.settings) S = { ...S, ...onDisk.settings };
+    if (onDisk.tactics) { pcards = onDisk.tactics.cards ?? {}; pstats = { ...pstats, ...(onDisk.tactics.stats ?? {}) }; imported = onDisk.tactics.imported ?? []; }
+    if (onDisk.endgames) { ecards = onDisk.endgames.cards ?? {}; egCustom = onDisk.endgames.custom ?? []; }
+    console.log('Loaded', reps.length, 'repertoires from', fs.path);
   }
+  kvSet('reps', reps);
+  if (fs.note) toast(`⚠ ${fs.note}. Your data is safe; a fresh file will be written.`, { ms: 9000 });
+}
+async function init() {
+  console.log('Jan20 build', __BUILD__);
+  initPwa();
   nativeInit();
   $('#brand').innerHTML = `${mark}<span>Jan20</span>`;
   navigator.storage?.persist?.();
@@ -2785,18 +2809,7 @@ async function init() {
   S = { ...DEF, ...((await kvGet('settings')) ?? {}) };
   // the live file is the source of truth on the desktop
   const fs = await initFile({ kvGet, kvSet });
-  if (fs.kind === 'tauri') {
-    const onDisk = await readFile();
-    if (onDisk?.reps?.length) {
-      reps = onDisk.reps; reps.forEach((r: Rep) => { r.notes ??= {}; r.cards ??= {}; });
-      if (onDisk.settings) S = { ...S, ...onDisk.settings };
-      if (onDisk.tactics) { pcards = onDisk.tactics.cards ?? {}; pstats = { ...pstats, ...(onDisk.tactics.stats ?? {}) }; imported = onDisk.tactics.imported ?? []; }
-      if (onDisk.endgames) { ecards = onDisk.endgames.cards ?? {}; egCustom = onDisk.endgames.custom ?? []; }
-      console.log('Loaded', reps.length, 'repertoires from', fs.path);
-    }
-    kvSet('reps', reps);
-    if (fs.note) toast(`⚠ ${fs.note}. Your data is safe; a fresh file will be written.`, { ms: 9000 });
-  }
+  if (fs.kind === 'tauri') await adoptFile(fs);
   imported = (await kvGet('puzzles')) ?? []; pcards = (await kvGet('pcards')) ?? {}; pstats = { ...pstats, ...((await kvGet('pstats')) ?? {}) };
   ecards = (await kvGet('ecards')) ?? {}; egCustom = (await kvGet('egcustom')) ?? [];
   const id = await kvGet('cur'); cur = reps.find(r => r.id === id) ?? reps[0];
