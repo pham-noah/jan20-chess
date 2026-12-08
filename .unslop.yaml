@@ -1,0 +1,6 @@
+version: 2
+# empty-catch here is a probe, not a swallow: audio, haptics, native modules and
+# localStorage are each tried and deliberately ignored on the platforms that lack them.
+rules:
+  empty-catch:
+    enabled: false
