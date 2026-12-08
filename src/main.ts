@@ -2100,9 +2100,13 @@ function lessonsInit() {
     if (l.theme) { const h = solved[l.theme]; return h ? `${h.ok}/${h.n} solved` : ''; }
     const c = l.drill ? ecards[l.drill] : undefined; return c?.last ? (c.last === 'good' ? 'done' : 'practised') : '';
   };
-  $('#path').textContent = `${LESSONS.length} lessons · ${LESSONS.filter(l => l.theme).length} tactical ideas · ${LESSONS.filter(l => l.drill).length} endgames`;
-  $('#act').innerHTML = groups.map(g => `<h3>${esc(g)}</h3><div class="lessons">` +
-    LESSONS.filter(l => l.group === g).map(l => {
+  const wide = !oneCol();
+  $('#path').textContent = `${LESSONS.length} lessons`;
+  // 33 cards is four and a half phone screens, so each group folds; a wide column can afford both open.
+  $('#act').innerHTML = groups.map(g => {
+    const inG = LESSONS.filter(l => l.group === g);
+    return `<details class="lgroup"${wide ? ' open' : ''}><summary>${esc(g)} <span class="hintline">${inG.length}</span></summary><div class="lessons">` +
+    inG.map(l => {
       // hovering a lesson puts its first position on the board: 33 cards of prose should not be read blind
       const pf = l.steps.length ? lessonFen(l.steps[0]) : undefined;
       return `<button class="lesson" data-act="lesson" data-u="${l.id}"${pf ? ` data-prev="${esc(pf)}"` : ''}>
@@ -2110,7 +2114,8 @@ function lessonsInit() {
       <span class="lidea">${esc(l.idea)}</span>
       ${done(l) ? `<span class="lstat">${esc(done(l))}</span>` : ''}
     </button>`;
-    }).join('') + '</div>').join('');
+    }).join('') + '</div></details>';
+  }).join('');
 }
 /** A drill to practise now: one that is due, else one never tried, else any. */
 function randomDrill(): DrillDef {

@@ -98,6 +98,10 @@ with sync_playwright() as p:
     check('lessons: the card carries the position it opens on, for the hover preview',
           pg.locator('.lesson[data-prev]').count() >= 20, str(pg.locator('.lesson[data-prev]').count()))
     check('lessons: endgames are taught here too', pg.locator('.lesson:has-text("Lucena")').count() == 1)
+    groups = pg.locator('#act details.lgroup').count()
+    check('lessons: the index folds by group instead of one long scroll', groups >= 2, str(groups))
+    check('lessons: a wide column opens every group', pg.locator('#act details.lgroup[open]').count() == groups,
+          f'{pg.locator("#act details.lgroup[open]").count()} of {groups}')
     pg.click('[data-u=fork]'); pg.wait_for_timeout(900)
     check('lessons: a lesson opens as a chapter in this tab, not a jump to Tactics',
           pg.get_attribute('[data-m=lessons]', 'aria-current') == 'page' and pg.locator('#act .lstep').count() == 3,
