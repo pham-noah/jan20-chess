@@ -1,0 +1,171 @@
+name: Release
+
+# A tag builds both apps, checks the APK is signed by Jan20's key, and puts the files on the
+# release. The desktop job is Windows-only because that is what has shipped so far; the macOS
+# and Linux bundles stay in the build workflow as artifacts until someone wants them.
+#
+# Kept apart from build.yml on purpose: that one runs on every dispatch and never publishes.
+
+on:
+  push:
+    tags: ["v*"]
+  # build-only: proves the pipeline on the branch without touching a release
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  apk:
+    name: Android APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      KEYSTORE_B64: ${{ secrets.JAN20_KEYSTORE_B64 }}
+      STORE_PASSWORD: ${{ secrets.JAN20_STORE_PASSWORD }}
+      KEY_ALIAS: ${{ secrets.JAN20_KEY_ALIAS }}
+      KEY_PASSWORD: ${{ secrets.JAN20_KEY_PASSWORD }}
+      EXPECTED_SHA256: "28:1D:4D:BC:EB:7C:C3:CD:1E:87:6A:53:9A:5F:4C:FF:D4:B0:4B:67:BC:5F:F1:CC:B6:78:90:5C:AF:71:11:3D"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 21 }
+
+      - name: Version, from package.json and the Android module
+        id: ver
+        run: |
+          set -euo pipefail
+          V=$(node -p "require('./package.json').version")
+          A=$(sed -n 's/^ *versionName "\(.*\)"$/\1/p' android/app/build.gradle | head -1)
+          if [ "$V" != "$A" ]; then
+            echo "::error::package.json says $V, android/app/build.gradle says $A — one of them was not bumped."
+            exit 1
+          fi
+          echo "name=$V" >> "$GITHUB_OUTPUT"
+          echo "building $V"
+
+      - name: The release key
+        run: |
+          set -euo pipefail
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "::error::JAN20_KEYSTORE_B64 is not set: a release APK has to be signed with Jan20's key."
+            exit 1
+          fi
+          printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/jan20-release.jks"
+          cat > android/keystore.properties <<EOF
+          storeFile=$RUNNER_TEMP/jan20-release.jks
+          storePassword=$STORE_PASSWORD
+          keyAlias=$KEY_ALIAS
+          keyPassword=$KEY_PASSWORD
+          EOF
+
+      - run: npm ci --legacy-peer-deps
+      - run: npm run sync
+
+      - name: Build the release APK
+        working-directory: android
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          if ! grep -q "signingConfigs.release" app/build.gradle; then
+            echo "::error::the release build type no longer uses signingConfigs.release — read app/build.gradle before shipping this."
+            exit 1
+          fi
+          ./gradlew --no-daemon --console=plain assembleRelease
+
+      - name: Prove the signature, then name the file
+        id: apk
+        run: |
+          set -euo pipefail
+          APK=$(ls android/app/build/outputs/apk/release/app-release*.apk | head -1)
+          test -f "$APK"
+          APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          "$APKSIGNER" verify --print-certs "$APK" | tee /tmp/certs.txt
+          SHA=$(grep -i "certificate SHA-256 digest:" /tmp/certs.txt | head -1 | awk '{print $NF}' | tr -d ':' | tr 'A-F' 'a-f')
+          WANT=$(echo "$EXPECTED_SHA256" | tr -d ':' | tr 'A-F' 'a-f')
+          if [ "$SHA" != "$WANT" ]; then
+            echo "::error::signed by $SHA, not by Jan20's key ($WANT)"
+            exit 1
+          fi
+          OUT="Jan20_${{ steps.ver.outputs.name }}.apk"
+          cp "$APK" "$OUT"
+          sha256sum "$OUT"
+
+      - name: Publish
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          V="${{ steps.ver.outputs.name }}"
+          ASSET="Jan20_$V.apk"
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "Jan20 $V" --generate-notes
+          if gh release view "$TAG" --json assets --jq '.assets[].name' | grep -qx "$ASSET"; then
+            echo "$ASSET is already on $TAG — this run only proved the build."
+          else
+            gh release upload "$TAG" "$ASSET"
+          fi
+
+      - name: Keep the APK when the run is not a release
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: jan20-android-release
+          path: Jan20_*.apk
+          if-no-files-found: error
+
+  windows:
+    name: Windows installers
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with: { workspaces: src-tauri }
+      - run: npm ci --legacy-peer-deps
+      - run: npm run tauri build
+      - name: Publish
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          V=$(node -p "require('./package.json').version")
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "Jan20 $V" --generate-notes
+          # the msi and the nsis setup are what people download; upload by pattern so a renamed
+          # bundle is still picked up
+          shopt -s nullglob
+          files=(src-tauri/target/release/bundle/msi/*.msi src-tauri/target/release/bundle/nsis/*-setup.exe)
+          test ${#files[@]} -ge 1 || { echo "::error::no installer bundle produced"; exit 1; }
+          for f in "${files[@]}"; do
+            name=$(basename "$f")
+            if gh release view "$TAG" --json assets --jq '.assets[].name' | grep -qx "$name"; then
+              echo "$name is already on $TAG"
+            else
+              gh release upload "$TAG" "$f"
+            fi
+          done
+
+      - name: Keep the installers when the run is not a release
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: jan20-windows
+          path: |
+            src-tauri/target/release/bundle/msi/*.msi
+            src-tauri/target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error
