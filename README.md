@@ -17,6 +17,7 @@
   <img src="docs/readme/badge-checks.svg" height="28" alt="174 browser checks">
   <img src="docs/readme/badge-puzzles.svg" height="28" alt="1,245 Lichess puzzles">
   <img src="docs/readme/badge-licence.svg" height="28" alt="licence GPL-3.0">
+  <a href="https://discord.gg/tz42eZyNtD"><img src="docs/readme/badge-discord.svg" height="28" alt="Discord: join the server"></a>
 </p>
 
 <p align="center">
